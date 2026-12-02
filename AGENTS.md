@@ -14,9 +14,9 @@ Run `composer format && composer test` before every commit.
 
 A Laravel package (`viicslen/laravel-system-log`) that automatically logs Eloquent model activity
 (created / updated / deleted events) using a **deferred, database-first** pattern. The heavy payload
-is written synchronously to `system_logs` *after* the HTTP response is sent (via `defer()`), then a
-lightweight queue job (`ProcessLogContext`) enriches the record with execution context (origin,
-backtrace, user ID, URL). This keeps TTFB at zero and stays under the SQS 256 KB message limit.
+is written to `system_logs` *after* the HTTP response is sent (via `defer()`), together with the
+execution context (origin, backtrace, user ID, URL). With `queue.enabled`, the row is inserted
+`Pending` and a lightweight queue job (`ProcessLogContext`) adds the context instead.
 
 ## Project Profile
 
@@ -48,8 +48,8 @@ backtrace, user ID, URL). This keeps TTFB at zero and stays under the SQS 256 KB
 - **loggable** — any Eloquent model using the `HasSystemLogs` trait
 - **execution context** — the origin, backtrace, user ID, and URL captured at event time (`ExecutionContext` DTO)
 - **deferred write** — the DB insert runs via `defer()` after the HTTP response is sent, not inline
-- **database-first** — full JSON payload goes to the DB row; only the integer ID travels through the queue
-- **enrichment** — the async step where `ProcessLogContext` updates a `Pending` log with execution context
+- **database-first** — full JSON payload goes to the DB row; in queued mode only the integer ID travels through the queue
+- **enrichment** — in queued mode, the async step where `ProcessLogContext` updates a `Pending` log with execution context
 
 ## Repository Layout
 
@@ -130,7 +130,7 @@ class tests. Always use the existing `TestCase` base — do not bootstrap the fr
 - **Deferred write**: `ModelActivityObserver::log()` uses `defer()` — the closure captures all
   values by value and runs after the HTTP response is sent, so TTFB is unaffected.
 - **Database-first**: full JSON payload (`attributes`/`modified`/`original`) is persisted to the DB
-  row first; only the integer log ID enters the queue, staying well under SQS's 256 KB limit.
+  row with the context by default; in queued mode only the integer log ID enters the queue.
 - **Backtrace compilation**: `SystemLogServiceProvider::packageBooted()` compiles glob patterns from
   `backtrace.skip_paths` into PCRE once at boot, stored in config as `compiled_patterns` /
   `compiled_include_patterns`. Unit tests that skip the provider exercise the raw-glob fallback path
@@ -171,6 +171,7 @@ large payloads to this job — the entire point is to stay under queue message s
 | `database.model`            | `SystemLog::class`       | Override to extend the model                                                                              |
 | `database.foreign_key_type` | `string`                 | `string` = varchar(36) UUIDs; `bigInteger` = unsignedBigInteger                                           |
 | `scope`                     | `null`                   | `ScopeBridge` class restoring ambient (e.g. tenant) context around the deferred write; `SYSTEM_LOG_SCOPE` |
+| `queue.enabled`             | `false`                  | `true` = insert `Pending` and enrich via `ProcessLogContext`; `SYSTEM_LOG_QUEUE_ENABLED`                  |
 | `queue.connection`          | `null`                   | Queue connection for `ProcessLogContext` job                                                              |
 | `queue.name`                | `default`                | Queue name                                                                                                |
 | `backtrace.max_frames`      | `10`                     | Max stack frames kept                                                                                     |
@@ -191,7 +192,7 @@ large payloads to this job — the entire point is to stay under queue message s
 
 ```php
 LogStatus::Pending  // row created; context enrichment not yet complete
-LogStatus::Complete // job ran successfully
+LogStatus::Complete // context written (inline, or by the job in queued mode)
 LogStatus::Failed   // job exhausted retries (tries=3, backoff=10s)
 ```
 

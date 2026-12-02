@@ -80,7 +80,7 @@ it('creates a log entry on model created event', function () {
 
     $log = SystemLog::first();
     expect($log->event)->toBe('created')
-        ->and($log->status)->toBe(LogStatus::Pending)
+        ->and($log->status)->toBe(LogStatus::Complete)
         ->and($log->attributes)->toBeArray();
 });
 
@@ -160,7 +160,7 @@ it('skips creating a log when model updated has no changes', function () {
     expect(SystemLog::count())->toBe(0);
 });
 
-it('dispatches ProcessLogContext job after creating log', function () {
+it('writes context inline and dispatches no job by default', function () {
     Queue::fake();
 
     $observer = new ModelActivityObserver;
@@ -171,7 +171,35 @@ it('dispatches ProcessLogContext job after creating log', function () {
 
     app(DeferredCallbackCollection::class)->invoke();
 
-    Queue::assertPushed(ProcessLogContext::class);
+    $log = SystemLog::query()->sole();
+
+    expect($log->status)->toBe(LogStatus::Complete)
+        ->and($log->origin)->not->toBeNull()
+        ->and($log->trace)->not->toBeEmpty()
+        ->and($log->metadata)->toHaveKey('url');
+
+    Queue::assertNotPushed(ProcessLogContext::class);
+});
+
+it('inserts a pending log and dispatches ProcessLogContext when the queue is enabled', function () {
+    Queue::fake();
+    config()->set('system-log.queue.enabled', true);
+    config()->set('system-log.queue.name', 'logs');
+
+    $observer = new ModelActivityObserver;
+    $model = makeTestModel(['name' => 'Eve']);
+    $model->id = 5;
+
+    $observer->created($model);
+
+    app(DeferredCallbackCollection::class)->invoke();
+
+    $log = SystemLog::query()->sole();
+
+    expect($log->status)->toBe(LogStatus::Pending)
+        ->and($log->origin)->toBeNull();
+
+    Queue::assertPushedOn('logs', ProcessLogContext::class);
 });
 
 it('stores correct loggable type and id', function () {

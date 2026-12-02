@@ -7,7 +7,7 @@
 
 Logs every create, update and delete of your Eloquent models, without slowing the request that made them.
 
-- **Off the hot path.** The row is written with `defer()` after the response is sent. A small queued job then adds who did it, from where, and the call stack.
+- **Off the hot path.** The row, including who did it, from where, and the call stack, is written with `defer()` after the response is sent.
 - **Small rows.** Diff mode stores only what changed: long text as a reverse patch, JSON as the keys that changed, and nothing for columns you exclude.
 - **Full history anyway.** Any past state of a model can be rebuilt from its live row and its log, so you don't need a snapshot on every row.
 - **Bounded growth.** Prune old rows by age, or merge them into one row per model per month and keep the history forever.
@@ -31,17 +31,14 @@ sequenceDiagram
     participant App as Request / job
     participant Obs as ModelActivityObserver
     participant DB as system_logs
-    participant Q as Queue
 
     App->>Obs: created / updated / deleted
     Obs->>Obs: encode payload, capture context
     Note over App,Obs: response is sent
-    Obs->>DB: insert row (status: pending)
-    Obs->>Q: ProcessLogContext(log id)
-    Q->>DB: add origin, trace, user, url (status: complete)
+    Obs->>DB: insert row with origin, trace, user, url (status: complete)
 ```
 
-The whole payload goes into the database row. Only the row id and a small context object go through the queue, so messages stay far below queue size limits such as SQS's 256 KB.
+Set `SYSTEM_LOG_QUEUE_ENABLED=true` to insert the row as `pending` instead and let a queued `ProcessLogContext` job add the context. Only the row id and the small context object go through the queue.
 
 ## Installation
 
@@ -229,6 +226,7 @@ class TenancyScopeBridge implements ScopeBridge
 | `prune.enabled` / `retention_days` | `SYSTEM_LOG_RETENTION_DAYS` | `true` / `60` | |
 | `models` | | `[]` | Per-model overrides |
 | `scope` | `SYSTEM_LOG_SCOPE` | `null` | A `ScopeBridge` class |
+| `queue.enabled` | `SYSTEM_LOG_QUEUE_ENABLED` | `false` | Add context in a queued job instead of the insert |
 | `queue.connection` / `name` | `SYSTEM_LOG_QUEUE_CONNECTION` / `SYSTEM_LOG_QUEUE` | app default / `default` | Where the context job runs |
 | `backtrace.max_frames` | | `10` | Stack frames kept per row |
 | `backtrace.skip_paths` / `include_paths` | | `vendor/`, `artisan` | Glob patterns for frames to drop, and frames to keep anyway |
