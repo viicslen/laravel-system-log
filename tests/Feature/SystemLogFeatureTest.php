@@ -47,7 +47,7 @@ it('creates a system_logs row when a model is created', function () {
     expect($log->event)->toBe('created')
         ->and($log->loggable_type)->toBe($model->getMorphClass())
         ->and($log->loggable_id)->toBe((string) $model->id)
-        ->and($log->status)->toBe(LogStatus::Pending)
+        ->and($log->status)->toBe(LogStatus::Complete)
         ->and($log->attributes)->toBeArray()
         ->and($log->attributes)->toHaveKey('name');
 });
@@ -110,9 +110,42 @@ it('does not log when only timestamps change on update', function () {
     expect(SystemLog::count())->toBe(0);
 });
 
-it('dispatches ProcessLogContext job with correct queue connection', function () {
+it('writes the execution context inline without queueing a job by default', function () {
     Queue::fake();
 
+    TestLoggableModel::create(['name' => 'Eve']);
+
+    app(DeferredCallbackCollection::class)->invoke();
+
+    $log = SystemLog::query()->sole();
+
+    expect($log->status)->toBe(LogStatus::Complete)
+        ->and($log->origin)->not->toBeNull()
+        ->and($log->trace)->not->toBeEmpty()
+        ->and($log->metadata)->toHaveKey('url');
+
+    Queue::assertNothingPushed();
+});
+
+it('inline and queued modes store the same context', function () {
+    // One call site for both rows, so their traces match.
+    foreach ([false, true] as $queued) {
+        config()->set('system-log.queue.enabled', $queued);
+        TestLoggableModel::create(['name' => 'Eve']);
+        app(DeferredCallbackCollection::class)->invoke();
+    }
+
+    [$inline, $queued] = SystemLog::query()->orderBy('id')->get()
+        ->map(fn (SystemLog $log) => $log->only('origin', 'trace', 'user_id', 'metadata', 'status'))
+        ->all();
+
+    expect($queued)->toBe($inline);
+});
+
+it('dispatches ProcessLogContext job with correct queue connection when queue is enabled', function () {
+    Queue::fake();
+
+    config()->set('system-log.queue.enabled', true);
     config()->set('system-log.queue.connection', 'sync');
     config()->set('system-log.queue.name', 'default');
 
@@ -120,10 +153,13 @@ it('dispatches ProcessLogContext job with correct queue connection', function ()
 
     app(DeferredCallbackCollection::class)->invoke();
 
+    expect(SystemLog::query()->sole()->status)->toBe(LogStatus::Pending);
+
     Queue::assertPushed(ProcessLogContext::class);
 });
 
 it('ProcessLogContext job enriches log with complete status', function () {
+    config()->set('system-log.queue.enabled', true);
     // Use sync queue so job runs immediately
     config()->set('queue.default', 'sync');
 

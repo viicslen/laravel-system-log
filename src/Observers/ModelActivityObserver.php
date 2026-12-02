@@ -101,8 +101,8 @@ class ModelActivityObserver
         //   • Model identifiers (morph class + primary key)
         //   • Payload split into attributes / modified / original columns
         //
-        // We intentionally do NOT write to the DB or dispatch jobs here —
-        // that would add latency to the user's TTFB.
+        // We intentionally do NOT write to the DB here — that would add
+        // latency to the user's TTFB.
 
         $context = ExecutionContext::capture();
         // The change's own time, not the deferred insert's: two requests can finish their deferred
@@ -125,12 +125,6 @@ class ModelActivityObserver
         // remains self-contained even after the model instance is GC'd.
 
         $deferred = static function () use ($event, $attributes, $modified, $original, $periodic, $every, $context, $changedAt, $loggableType, $loggableId, $bridge, $scope): void {
-            // Step 1 — Write the heavy payload to the database first.
-            //
-            // This bypasses the SQS 256 KB limit: the JSON payload (which can
-            // be several hundred KB for large model diffs) never enters the
-            // queue.  The queue job receives only a lightweight integer log ID.
-
             $write = static function () use ($event, $attributes, $modified, $original, $periodic, $every, $context, $changedAt, $loggableType, $loggableId): void {
                 /** @var class-string<SystemLog> $modelClass */
                 $modelClass = config('system-log.database.model', SystemLog::class);
@@ -148,6 +142,15 @@ class ModelActivityObserver
                     $attributes = $periodic;
                 }
 
+                $queued = (bool) config('system-log.queue.enabled', false);
+                $enrichment = $queued ? ['status' => LogStatus::Pending] : [
+                    'origin' => $context->origin,
+                    'trace' => $context->trace,
+                    'user_id' => $context->userId,
+                    'metadata' => ['url' => $context->url],
+                    'status' => LogStatus::Complete,
+                ];
+
                 /** @var SystemLog $log */
                 $log = $modelClass::forceCreate([
                     'loggable_type' => $loggableType,
@@ -156,22 +159,16 @@ class ModelActivityObserver
                     'attributes' => $attributes,
                     'modified' => $modified,
                     'original' => $original,
-                    'status' => LogStatus::Pending,
                     'created_at' => $changedAt,
                     'changed_at_micros' => (int) $changedAt->format('Uu'),
+                    ...$enrichment,
                 ]);
 
-                // Step 2 — Dispatch the lightweight job that enriches the log
-                // record with execution context (origin, trace, user_id,
-                // metadata).
-                //
-                // The job payload going to SQS is tiny:
-                //   • log ID → is 8 bytes
-                //   • context → ~2 KB at most
-
-                ProcessLogContext::dispatch($log->id, $context)
-                    ->onConnection(config('system-log.queue.connection'))
-                    ->onQueue(config('system-log.queue.name', 'default'));
+                if ($queued) {
+                    ProcessLogContext::dispatch($log->id, $context)
+                        ->onConnection(config('system-log.queue.connection'))
+                        ->onQueue(config('system-log.queue.name', 'default'));
+                }
             };
 
             // Restore the captured scope around the write so the row lands on

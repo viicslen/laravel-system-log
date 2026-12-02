@@ -131,11 +131,12 @@ return [
     |--------------------------------------------------------------------------
     | Queue Configuration
     |--------------------------------------------------------------------------
-    | The ProcessLogContext job is dispatched to this queue/connection after
-    | the deferred DB insert. Keep this queue lightweight — the job only
-    | carries a log ID and the small ExecutionContext DTO.
+    | By default the deferred insert writes the execution context directly
+    | (status: complete). When enabled, the row is inserted pending and the
+    | ProcessLogContext job adds the context on this connection/queue.
     */
     'queue' => [
+        'enabled' => (bool) env('SYSTEM_LOG_QUEUE_ENABLED', false),
         'connection' => env('SYSTEM_LOG_QUEUE_CONNECTION', null), // null = app default
         'name' => env('SYSTEM_LOG_QUEUE', 'default'),
     ],
